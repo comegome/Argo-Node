@@ -156,16 +156,11 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-# 硬化：不写系统目录、不提权；只需要 IPv4/IPv6 套接字与本机回环
+# 硬化只保留三条：不提权、根文件系统只读、看不见 /root（部署密钥在那里）。
+# 其余细节型加固对「只跑网络的守护进程」收益很小，出问题时反而难排查，故不加。
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
-PrivateTmp=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictSUIDSGID=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 ExecStart=$sb_bin run -c $SB_CONF
 Restart=on-failure
 RestartSec=3
@@ -275,12 +270,6 @@ Type=notify
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
-PrivateTmp=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictSUIDSGID=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 TimeoutStartSec=20
 EnvironmentFile=$TOKEN_ENV
 # --edge-ip-version 4：钉死 IPv4。部分 VPS 的 IPv6 半残，先试 v6 再回退会拖慢启动、
