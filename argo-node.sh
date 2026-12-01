@@ -16,6 +16,7 @@ SB_CONF=$STATE_DIR/sing-box.json
 SB_SVC=sing-box-argo
 SB_UNIT=/etc/systemd/system/$SB_SVC.service
 SB_TAG=argo-ws
+VERSION_FILE=$STATE_DIR/version
 CF_SVC=cloudflared-argo
 CF_UNIT=/etc/systemd/system/$CF_SVC.service
 PORT_BASE=${ARGO_PORT:-2080}
@@ -27,6 +28,27 @@ ok()   { printf '   ✓ %s\n' "$*"; }
 die()  { printf '\n错误：%s\n' "$*" >&2; exit 1; }
 
 need_root() { [ "$(id -u)" -eq 0 ] || die "需要 root 运行"; }
+
+# 脚本版本戳：记下本脚本的 sha256 与落盘时间，方便回答「这台机器跑的是哪一版」。
+# 脚本本身不留在机器上时，这个文件是唯一可核对的依据。
+stamp_version() {
+  [ -d "$STATE_DIR" ] || return 0
+  local sha
+  sha=$(sha256sum "$0" 2>/dev/null | awk '{print $1}')
+  [ -n "$sha" ] || return 0
+  umask 077
+  printf 'sha256=%s\ndate=%s\nsource=%s\n' \
+    "$sha" "$(date -Is)" "$0" > "$VERSION_FILE"
+  chmod 600 "$VERSION_FILE"
+}
+
+print_version() {
+  if [ -f "$VERSION_FILE" ]; then
+    sed 's/^/   /' "$VERSION_FILE"
+  else
+    say "   （无版本戳；本机装的是旧版脚本，重跑一次即会写入）"
+  fi
+}
 
 preflight() {
   step "环境检查"
@@ -603,6 +625,7 @@ install_flow() {
   done
 
   save_node
+  stamp_version
 
   if do_check; then
     say ""
@@ -617,11 +640,20 @@ install_flow() {
 }
 
 main() {
+  case "${1:-}" in
+    --version|-v) print_version; exit 0 ;;
+    --stamp) need_root; stamp_version; print_version; exit 0 ;;
+    --help|-h)
+      say "argo-node：交互式安装/检查。字参数：--version 看版本戳，--stamp 重写版本戳"
+      exit 0 ;;
+  esac
   need_root
   if [ -f "$NODE_JSON" ]; then
     load_node
     step "检测到已安装"
     say "   $HOST → 127.0.0.1:$PORT"
+    say "   脚本版本："
+    print_version
     printf '   [c] 检查  [r] 卸载重装  [u] 只卸载   (默认 c): '
     read -r ans
     case "${ans:-c}" in
