@@ -156,6 +156,16 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# 硬化：不写系统目录、不提权；只需要 IPv4/IPv6 套接字与本机回环
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 ExecStart=$sb_bin run -c $SB_CONF
 Restart=on-failure
 RestartSec=3
@@ -262,9 +272,20 @@ Wants=network-online.target
 
 [Service]
 Type=notify
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 TimeoutStartSec=20
 EnvironmentFile=$TOKEN_ENV
-ExecStart=$cf_bin tunnel --no-autoupdate --protocol http2 run
+# --edge-ip-version 4：钉死 IPv4。部分 VPS 的 IPv6 半残，先试 v6 再回退会拖慢启动、
+# 偶尔直接注册不上；显式只用 v4 对所有部署都更稳。
+ExecStart=$cf_bin tunnel --no-autoupdate --protocol http2 --edge-ip-version 4 run
 Restart=on-failure
 RestartSec=5
 
@@ -639,12 +660,59 @@ install_flow() {
   fi
 }
 
+
+# 自检：服务状态、隧道连到了哪个 CF 边缘、协议、入站监听、最近错误。
+# 只读，不改任何配置。诊断「慢」的时候先看边缘 colo —— 被打发到欧美边缘是常见原因。
+do_doctor() {
+  step "argo-node 自检"
+  say "   脚本版本："
+  print_version
+
+  if [ -f "$NODE_JSON" ]; then
+    load_node
+    say "   节点：$HOST → 127.0.0.1:$PORT（ws path $WSPATH）"
+  else
+    warn "未安装（没有 $NODE_JSON）"
+    return 1
+  fi
+
+  say "   服务：cloudflared=$(systemctl is-active "$CF_SVC" 2>/dev/null || echo unknown)  sing-box=$(systemctl is-active "$SB_SVC" 2>/dev/null || echo unknown)"
+
+  local proto edgeip
+  proto=$(grep -o -- '--protocol [a-z0-9]*' "$CF_UNIT" 2>/dev/null | awk '{print $2}')
+  edgeip=$(grep -o -- '--edge-ip-version [0-9a-z]*' "$CF_UNIT" 2>/dev/null | awk '{print $2}')
+  say "   隧道协议：${proto:-默认}   边缘 IP 版本：${edgeip:-auto}"
+
+  local cols n
+  cols=$(journalctl -u "$CF_SVC" --no-pager -n 800 2>/dev/null \
+         | grep -o 'location=[a-z0-9]*' | cut -d= -f2 | sort -u | tr '\n' ' ')
+  n=$(journalctl -u "$CF_SVC" --no-pager -n 800 2>/dev/null | grep -c "Registered tunnel connection" || true)
+  if [ -n "$cols" ]; then
+    say "   已注册边缘(colo)：$cols （最近 800 行里 $n 次注册）"
+    say "   注：这是隧道侧边缘，由本机到 CF 的 BGP 决定（通常就在 VPS 附近）；"
+    say "       客户端实际连到哪个边缘取决于客户端网络，要在客户端机上取："
+    say "       curl -s https://<你的域名>/cdn-cgi/trace | grep colo"
+  else
+    warn "日志里没有注册记录，隧道可能没连上"
+  fi
+
+  if ss -lnt 2>/dev/null | grep -q "127.0.0.1:$PORT"; then
+    ok "本机入站监听正常 127.0.0.1:$PORT"
+  else
+    warn "本机入站没有监听 127.0.0.1:$PORT"
+  fi
+
+  say "   最近错误（最多 3 条）："
+  journalctl -u "$CF_SVC" -u "$SB_SVC" --no-pager -p err -n 3 2>/dev/null | sed 's/^/     /'
+}
+
 main() {
   case "${1:-}" in
     --version|-v) print_version; exit 0 ;;
+    --doctor) need_root; do_doctor; exit $? ;;
     --stamp) need_root; stamp_version; print_version; exit 0 ;;
     --help|-h)
-      say "argo-node：交互式安装/检查。字参数：--version 看版本戳，--stamp 重写版本戳"
+      say "argo-node：交互式安装/检查。参数：--version 看版本戳，--stamp 重写版本戳，--doctor 自检"
       exit 0 ;;
   esac
   need_root
