@@ -357,7 +357,15 @@ check_tunnel() {
   fi
   [ -n "$lines" ] || { warn "隧道进程在跑，但没有注册到任何边缘（token 多半无效）"; return 1; }
   n=$(printf '%s\n' "$lines" | grep -o 'connIndex=[0-9]*' | sort -u | wc -l | tr -d ' ')
-  ok "隧道已连接（$n 条边缘连接）"
+  # 边缘 colo 只作提示：它是「本机 → CF」的接入点，正常就在 VPS 附近；
+  # 客户端实际连到哪由客户端网络决定，服务端看不到、也改不了。
+  local cols
+  cols=$(printf '%s\n' "$lines" | grep -o 'location=[a-z0-9]*' | cut -d= -f2 | sort -u | tr '\n' ' ' | sed 's/ *$//')
+  if [ -n "$cols" ]; then
+    ok "隧道已连接（$n 条边缘连接，边缘 ${cols}）"
+  else
+    ok "隧道已连接（$n 条边缘连接）"
+  fi
 }
 
 resolve_ips() {
@@ -661,58 +669,12 @@ install_flow() {
 }
 
 
-# 自检：服务状态、隧道连到了哪个 CF 边缘、协议、入站监听、最近错误。
-# 只读，不改任何配置。诊断「慢」的时候先看边缘 colo —— 被打发到欧美边缘是常见原因。
-do_doctor() {
-  step "argo-node 自检"
-  say "   脚本版本："
-  print_version
-
-  if [ -f "$NODE_JSON" ]; then
-    load_node
-    say "   节点：$HOST → 127.0.0.1:$PORT（ws path $WSPATH）"
-  else
-    warn "未安装（没有 $NODE_JSON）"
-    return 1
-  fi
-
-  say "   服务：cloudflared=$(systemctl is-active "$CF_SVC" 2>/dev/null || echo unknown)  sing-box=$(systemctl is-active "$SB_SVC" 2>/dev/null || echo unknown)"
-
-  local proto edgeip
-  proto=$(grep -o -- '--protocol [a-z0-9]*' "$CF_UNIT" 2>/dev/null | awk '{print $2}')
-  edgeip=$(grep -o -- '--edge-ip-version [0-9a-z]*' "$CF_UNIT" 2>/dev/null | awk '{print $2}')
-  say "   隧道协议：${proto:-默认}   边缘 IP 版本：${edgeip:-auto}"
-
-  local cols n
-  cols=$(journalctl -u "$CF_SVC" --no-pager -n 800 2>/dev/null \
-         | grep -o 'location=[a-z0-9]*' | cut -d= -f2 | sort -u | tr '\n' ' ')
-  n=$(journalctl -u "$CF_SVC" --no-pager -n 800 2>/dev/null | grep -c "Registered tunnel connection" || true)
-  if [ -n "$cols" ]; then
-    say "   已注册边缘(colo)：$cols （最近 800 行里 $n 次注册）"
-    say "   注：这是隧道侧边缘，由本机到 CF 的 BGP 决定（通常就在 VPS 附近）；"
-    say "       客户端实际连到哪个边缘取决于客户端网络，要在客户端机上取："
-    say "       curl -s https://<你的域名>/cdn-cgi/trace | grep colo"
-  else
-    warn "日志里没有注册记录，隧道可能没连上"
-  fi
-
-  if ss -lnt 2>/dev/null | grep -q "127.0.0.1:$PORT"; then
-    ok "本机入站监听正常 127.0.0.1:$PORT"
-  else
-    warn "本机入站没有监听 127.0.0.1:$PORT"
-  fi
-
-  say "   最近错误（最多 3 条）："
-  journalctl -u "$CF_SVC" -u "$SB_SVC" --no-pager -p err -n 3 2>/dev/null | sed 's/^/     /'
-}
-
 main() {
   case "${1:-}" in
     --version|-v) print_version; exit 0 ;;
-    --doctor) need_root; do_doctor; exit $? ;;
     --stamp) need_root; stamp_version; print_version; exit 0 ;;
     --help|-h)
-      say "argo-node：交互式安装/检查。参数：--version 看版本戳，--stamp 重写版本戳，--doctor 自检"
+      say "argo-node：交互式安装/检查。参数：--version 看版本戳，--stamp 重写版本戳"
       exit 0 ;;
   esac
   need_root
